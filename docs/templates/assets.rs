@@ -1,6 +1,6 @@
 /// Embedded mycela static assets served from memory instead of the filesystem.
 /// This avoids path-resolution issues when the binary is run from any directory.
-use axum::{
+use mycela::axum::{
     http::header,
     response::IntoResponse,
 };
@@ -15,18 +15,22 @@ macro_rules! embedded {
     };
 }
 
-embedded!(HTMX_PATH, HTMX_JS, "../../../3rdparty/mycela/static/", "htmx.min.js");
-embedded!(MYCELA_CSS_PATH, STYLE_CSS, "../../../3rdparty/mycela/static/", "style.css");
+// Paths are relative to this file. `../../static/` is mycela's own static folder as seen from
+// `docs/templates/`; when you copy this file into your app, point those paths at wherever
+// mycela's `static/` folder is relative to your copy (e.g. the `3rdparty/mycela` checkout or the
+// cargo registry sources). `../static/` holds the app's own files (`app.css`, background image).
+embedded!(HTMX_PATH, HTMX_JS, "../../static/", "htmx.min.js");
+embedded!(MYCELA_CSS_PATH, STYLE_CSS, "../../static/", "style.css");
 embedded!(APP_CSS_PATH, APP_CSS, "../static/", "app.css");
-embedded!(TOOLTIP_PATH, TOOLTIP_JS, "../../../3rdparty/mycela/static/", "tooltip.js");
-embedded!(CLIENT_TRANSPORT_PATH, CLIENT_TRANSPORT_JS, "../../../3rdparty/mycela/static/", "client_transport.js");
+embedded!(TOOLTIP_PATH, TOOLTIP_JS, "../../static/", "tooltip.js");
+embedded!(CLIENT_TRANSPORT_PATH, CLIENT_TRANSPORT_JS, "../../static/", "client_transport.js");
 
-pub const INTER_REGULAR: &[u8] = include_bytes!("../../../3rdparty/mycela/static/fonts/inter/Inter-Regular.woff2");
-pub const INTER_MEDIUM: &[u8] = include_bytes!("../../../3rdparty/mycela/static/fonts/inter/Inter-Medium.woff2");
-pub const INTER_BOLD: &[u8] = include_bytes!("../../../3rdparty/mycela/static/fonts/inter/Inter-Bold.woff2");
-pub const IBM_PLEX_MONO_REGULAR: &[u8] = include_bytes!("../../../3rdparty/mycela/static/fonts/ibm-plex-mono/IBMPlexMono-Regular.woff2");
-pub const IBM_PLEX_MONO_MEDIUM: &[u8] = include_bytes!("../../../3rdparty/mycela/static/fonts/ibm-plex-mono/IBMPlexMono-Medium.woff2");
-pub const IBM_PLEX_MONO_BOLD: &[u8] = include_bytes!("../../../3rdparty/mycela/static/fonts/ibm-plex-mono/IBMPlexMono-Bold.woff2");
+pub const INTER_REGULAR: &[u8] = include_bytes!("../../static/fonts/inter/Inter-Regular.woff2");
+pub const INTER_MEDIUM: &[u8] = include_bytes!("../../static/fonts/inter/Inter-Medium.woff2");
+pub const INTER_BOLD: &[u8] = include_bytes!("../../static/fonts/inter/Inter-Bold.woff2");
+pub const IBM_PLEX_MONO_REGULAR: &[u8] = include_bytes!("../../static/fonts/ibm-plex-mono/IBMPlexMono-Regular.woff2");
+pub const IBM_PLEX_MONO_MEDIUM: &[u8] = include_bytes!("../../static/fonts/ibm-plex-mono/IBMPlexMono-Medium.woff2");
+pub const IBM_PLEX_MONO_BOLD: &[u8] = include_bytes!("../../static/fonts/ibm-plex-mono/IBMPlexMono-Bold.woff2");
 pub const APP_BACKGROUND_SVG: &[u8] = include_bytes!("../static/app_background.svg");
 
 pub fn get_asset(path: &str) -> Option<(&'static [u8], &'static str)> {
@@ -54,7 +58,7 @@ pub async fn serve_css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css")], STYLE_CSS)
 }
 
-pub async fn serve_APP_CSS() -> impl IntoResponse {
+pub async fn serve_app_css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css")], APP_CSS)
 }
 

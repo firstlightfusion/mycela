@@ -27,6 +27,12 @@ const FIXED_PVS: [(&str, f64); 5] = [
 enum SimPv {
     /// Scalar double PV following a sine sweep.
     Sweep { pv_name: String },
+    /// Scalar double PV with a slow drift plus noise, for `time_series` charts.
+    Drift {
+        pv_name: String,
+        amplitude: f64,
+        offset: f64,
+    },
     /// Double array PV — rolling sine wave + noise buffer (line / histogram).
     DoubleArray {
         pv_name: String,
@@ -103,6 +109,13 @@ fn build_sim_pvs(widgets: &[WidgetConfig]) -> Vec<SimPv> {
         let (low, high) = display_limits(w);
 
         match w.data_type.as_deref() {
+            Some("double") if w.chart_type.as_deref() == Some("time_series") => {
+                sim_pvs.push(SimPv::Drift {
+                    pv_name: pv_name.clone(),
+                    amplitude: (high - low) * 0.3,
+                    offset: (high + low) / 2.0,
+                });
+            }
             Some("double_array") => {
                 let max_points = w.max_points.unwrap_or(100);
                 let chart_type = w.chart_type.as_deref().unwrap_or("line");
@@ -209,6 +222,20 @@ async fn run_simulation_loop(
                     let t = started.elapsed().as_secs_f64();
                     // 5–95 %: crosses LOLO, LO, normal, HI and HIHI each cycle.
                     let value = 50.0 + 45.0 * (std::f64::consts::TAU * t / SWEEP_PERIOD_S).sin();
+                    if let Err(e) = handle.post_double(pv_name, value) {
+                        tracing::warn!("Simulator: failed to post {}: {}", pv_name, e);
+                        should_stop = true;
+                        break;
+                    }
+                }
+                SimPv::Drift { pv_name, amplitude, offset } => {
+                    let t = started.elapsed().as_secs_f64();
+                    let noise = rng.random_range(-*amplitude * 0.05..=*amplitude * 0.05);
+                    // Slow 10-minute swing with a faster 40 s ripple so both short and long spans have shape.
+                    let value = *offset
+                        + *amplitude * (std::f64::consts::TAU * t / 600.0).sin()
+                        + *amplitude * 0.2 * (std::f64::consts::TAU * t / 40.0).sin()
+                        + noise;
                     if let Err(e) = handle.post_double(pv_name, value) {
                         tracing::warn!("Simulator: failed to post {}: {}", pv_name, e);
                         should_stop = true;

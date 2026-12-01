@@ -1,31 +1,35 @@
 use std::borrow::Cow;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::mpsc;
 
-use axum::routing::get;
 use mycela::app::AppState;
+use mycela::axum::extract::State;
 use mycela::axum::http::{
     Request as HttpRequest,
     Response as HttpResponse,
     StatusCode,
     header,
 };
+use mycela::axum::response::Html;
+use mycela::axum::routing::get;
 use mycela::config::AppConfig;
 use mycela::desktop::DesktopRuntimeHooks;
 use mycela::ipc::{IpcEvent, IpcMessageKind};
-use mycela::modbus::pool::ModbusPool;
 use mycela::widgets;
 
-// Desktop adaptor starter template.
+// Desktop adaptor template for a user APP.
 //
-// Copy this into your app crate and replace the TODO sections with your app-specific
-// screen, asset, and subscription wiring.
+// The values below are filled in for mycela's `demo_desktop` example, which compiles this very
+// file. When you copy it into your own app, change them:
+//   - APP_SCREEN_ID           the screen opened at startup.
+//   - APP_ENTRY_PATH          the URL it is served at.
+//   - APP_BACKGROUND_ASSET_PATH  URL of the app's background image (see assets.rs).
+// It declares `mod assets;` below, so copy assets.rs next to it.
 
 mod assets;
 
-const APP_SCREEN_ID: &str = "replace_with_your_screen_id";
-const APP_ENTRY_PATH: &str = "/replace_with_your_entry_path";
-const APP_SCREEN_PATH: &str = "/screen/replace_with_your_screen_id";
-const APP_BACKGROUND_ASSET_PATH: &str = "/static/replace_with_your_background.svg";
+const APP_SCREEN_ID: &str = "epics"; /* This must match at least one of the screen id's in the .json */
+const APP_ENTRY_PATH: &str = "/epics";
+const APP_BACKGROUND_ASSET_PATH: &str = "/static/app_background.svg";
 
 fn now_millis() -> i64 {
     std::time::SystemTime::now()
@@ -40,6 +44,9 @@ pub fn build_hooks() -> DesktopRuntimeHooks {
         |state| {
             state
                 .screen_routes()
+                // Start/stop/status endpoints used by `api` buttons and status badges in the
+                // .json. Remove this line if your screens have none.
+                .merge(state.protocol_control_routes())
                 .route(APP_ENTRY_PATH, get(render_app_screen))
                 .route("/static/{*path}", get(mycela::assets::serve_asset))
                 .route(APP_BACKGROUND_ASSET_PATH, get(assets::serve_background_svg))
@@ -50,20 +57,54 @@ pub fn build_hooks() -> DesktopRuntimeHooks {
         stop_screen_subscription,
         spawn_widget_subscription,
         stop_widget_subscription,
-        "/pid",
+        APP_ENTRY_PATH,
     )
 }
 
-fn build_app_state(config: AppConfig, loopback_token: Option<String>) -> AppState {
-    let pool = ModbusPool::new();
-    let channel_ctx = mycela::channel::ChannelContext::new(pool);
+pub fn build_app_state(config: AppConfig, loopback_token: Option<String>) -> AppState {
+    // `ChannelContext::new()` creates everything the protocols need internally (PVXS context,
+    // Modbus pool, Modbus bridge, ASCII TCP client), so there is no per-protocol setup here.
+    // Every protocol field below is wrapped in a `#[cfg(feature = "...")]` that matches a
+    // feature of the `mycela` dependency in your Cargo.toml. Keep the protocols your app uses
+    // and delete the rest.
+    //
+    //   Feature         AppState fields
+    //   epics-pvxs      `pv_server`, `epics_start_hook`
+    //   modbus          `modbus_task`, `modbus_start_hook`
+    //   modbus-server   none
+    //   ascii-tcp       `ascii_tcp_server_task`, `ascii_tcp_start_server_hook`
+    //   ascii-serial    none (stateless, opens the port per request)
+    //
+    // The start hooks are `None` here. Register the ones your app needs on the returned state,
+    // e.g. by wrapping `hooks.build_app_state` in `main`.
+    let channel_ctx = mycela::channel::ChannelContext::new();
 
     AppState {
-        config: Arc::new(config),
+        config: std::sync::Arc::new(config),
         channel_ctx,
-        modbus_task: Arc::new(Mutex::new(None)),
-        modbus_start_hook: None,
         loopback_token,
+
+        // EPICS: the running PVXS server. `None` until the protocol-control start endpoint
+        // (or your own code) starts it.
+        #[cfg(feature = "epics-pvxs")]
+        pv_server: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        // EPICS: runs after the server starts, e.g. to attach a simulator.
+        #[cfg(feature = "epics-pvxs")]
+        epics_start_hook: None,
+
+        // Modbus: handles of the server/simulator tasks. `None` = nothing running yet.
+        #[cfg(feature = "modbus")]
+        modbus_task: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        // Modbus: builds the server/simulator tasks when Modbus is started.
+        #[cfg(feature = "modbus")]
+        modbus_start_hook: None,
+
+        // ASCII TCP: handle of the server/simulator task. `None` = nothing running yet.
+        #[cfg(feature = "ascii-tcp")]
+        ascii_tcp_server_task: std::sync::Arc::new(std::sync::Mutex::new(None)),
+        // ASCII TCP: builds the server/simulator task when ASCII TCP is started.
+        #[cfg(feature = "ascii-tcp")]
+        ascii_tcp_start_server_hook: None,
     }
 }
 
@@ -101,24 +142,42 @@ fn ipc_protocol_response(
         };
     }
 
-    if path == "/" || path.is_empty() || path == "/index.html" || path == APP_ENTRY_PATH || path == APP_SCREEN_PATH {
-        ipc_html_response(render_app_screen_html(config, Some(session_token)))
-    } else {
-        ipc_text_response(StatusCode::NOT_FOUND, "not found")
+    if path == "/" || path.is_empty() || path == "/index.html" || path == APP_ENTRY_PATH {
+        return match render_screen_html(config, APP_SCREEN_ID, Some(session_token)) {
+            Some(html) => ipc_html_response(html),
+            None => ipc_text_response(StatusCode::NOT_FOUND, "screen not found"),
+        };
+    }
+
+    // Any other screen of the config, reached through navigation links.
+    match path.strip_prefix("/screen/") {
+        Some(screen_id) => match render_screen_html(config, screen_id, Some(session_token)) {
+            Some(html) => ipc_html_response(html),
+            None => ipc_text_response(StatusCode::NOT_FOUND, "screen not found"),
+        },
+        None => ipc_text_response(StatusCode::NOT_FOUND, "not found"),
     }
 }
 
-async fn render_app_screen() {
-    // TODO: provide the app's screen handler or remove this route if you only
-    // need the IPC custom protocol entry point.
+/// Serves the app screen over the loopback HTTP transport.
+async fn render_app_screen(State(state): State<AppState>) -> Result<Html<String>, StatusCode> {
+    let screen = state
+        .config
+        .screens
+        .iter()
+        .find(|screen| screen.id == APP_SCREEN_ID)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(Html(
+        widgets::render_screen_with_options(screen, true, None, state.loopback_token.as_deref())
+            .into_string(),
+    ))
 }
 
-fn render_app_screen_html(config: &AppConfig, ipc_token: Option<&str>) -> String {
-    // TODO: replace with your app-specific HTML renderer.
-    // This should usually call into your app crate's screen renderer.
-    let _ = config;
-    let _ = ipc_token;
-    String::new()
+/// Renders a screen for the IPC transport, where the page talks to the backend through
+/// `ipc_token` instead of HTTP streaming.
+fn render_screen_html(config: &AppConfig, screen_id: &str, ipc_token: Option<&str>) -> Option<String> {
+    let screen = config.screens.iter().find(|screen| screen.id == screen_id)?;
+    Some(widgets::render_screen_with_options(screen, false, ipc_token, None).into_string())
 }
 
 fn spawn_screen_subscription(
@@ -153,7 +212,7 @@ fn spawn_screen_subscription(
                             v: 1,
                             kind: IpcMessageKind::Event,
                             event: "widget_html".to_string(),
-                            data: serde_json::json!({
+                            data: mycela::serde_json::json!({
                                 "widget_id": widget_id,
                                 "html": html,
                             }),
@@ -215,7 +274,7 @@ fn spawn_widget_subscription(
                         v: 1,
                         kind: IpcMessageKind::Event,
                         event: "widget_html".to_string(),
-                        data: serde_json::json!({
+                        data: mycela::serde_json::json!({
                             "widget_id": widget_id_owned,
                             "html": html,
                         }),
