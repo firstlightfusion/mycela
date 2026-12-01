@@ -17,8 +17,8 @@ name = "test-config-load"
 path = "test_config_load.rs"
 
 [[example]]
-name = "demo_server"
-path = "examples/demo_server/main.rs"
+name = "demo_web"
+path = "examples/demo_web/main.rs"
 required-features = ["epics-pvxs", "modbus", "ascii-tcp"]
 
 [[example]]
@@ -56,7 +56,7 @@ async-stream = "0.3"
 chrono = "0.4.45"
 
 # Charting (SVG-only backend, minimal deps)
-plotters = { version = "0.3.7", default-features = false, features = ["svg_backend", "line_series"] }
+plotters = { version = "0.3.7", default-features = false, features = ["svg_backend", "line_series", "chrono"] }
 
 # EPICS (optional — enable with feature "epics-rs")
 pvxs = { version = "0.1.1", optional = true }
