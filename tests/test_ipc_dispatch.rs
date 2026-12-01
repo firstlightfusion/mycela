@@ -15,24 +15,6 @@ mod test_ipc_dispatch {
             screens: Vec::new(),
         });
 
-        #[cfg(feature = "epics-pvxs")]
-        let epics_ctx = Arc::new(Mutex::new(
-            mycela::pvxs::Context::from_env().expect("pvxs context required"),
-        ));
-
-        #[cfg(feature = "modbus")]
-        let modbus_pool = mycela::modbus::pool::ModbusPool::new();
-
-        #[cfg(all(feature = "epics-pvxs", feature = "modbus"))]
-        let channel_ctx = ChannelContext::new(epics_ctx, modbus_pool);
-
-        #[cfg(all(feature = "epics-pvxs", not(feature = "modbus")))]
-        let channel_ctx = ChannelContext::new(epics_ctx);
-
-        #[cfg(all(not(feature = "epics-pvxs"), feature = "modbus"))]
-        let channel_ctx = ChannelContext::new(modbus_pool);
-
-        #[cfg(all(not(feature = "epics-pvxs"), not(feature = "modbus")))]
         let channel_ctx = ChannelContext::new();
 
         AppState {
@@ -46,9 +28,9 @@ mod test_ipc_dispatch {
             #[cfg(feature = "modbus")]
             modbus_start_hook: None,
             #[cfg(feature = "ascii-tcp")]
-            ascii_tcp_task: Arc::new(Mutex::new(None)),
+            ascii_tcp_server_task: Arc::new(Mutex::new(None)),
             #[cfg(feature = "ascii-tcp")]
-            ascii_tcp_start_hook: None,
+            ascii_tcp_start_server_hook: None,
             loopback_token: None,
         }
     }
@@ -263,7 +245,7 @@ mod test_ipc_dispatch {
     #[tokio::test]
     async fn test_ascii_tcp_server_lifecycle() {
         let mut state = make_app_state();
-        state.ascii_tcp_start_hook = Some(Arc::new(|_state| {
+        state.ascii_tcp_start_server_hook = Some(Arc::new(|_state| {
             Ok(tokio::spawn(std::future::pending::<()>()))
         }));
 

@@ -22,17 +22,15 @@ Mycela is a Rust framework for distributed control system UIs, combining an Axum
 - For ASCII TCP: sibling crate `ascii-tcp`
 - For ASCII SERIAL: sibling crate `ascii-serial`
 
-### Demo Server (browser-based)
+### Demo Web (browser-based)
+
+The demo's app code is the templates in `docs/templates/` (`web_adaptor.rs`, `desktop_adaptor.rs`,
+`assets.rs`) compiled unchanged; only the protocol simulators in `examples/simulators/` are
+demo-specific. Copy the templates to start your own app.
 
 ```bash
-# Both protocols (default)
-cargo run --example demo_server
-
-# EPICS only
-cargo run --example demo_server --no-default-features --features epics
-
-# Modbus only
-cargo run --example demo_server --no-default-features --features modbus
+# EPICS, Modbus and ASCII TCP (the example requires all three features)
+cargo run --example demo_web
 ```
 
 ASCII protocol examples using the same tagged `protocol` shape:
@@ -179,7 +177,7 @@ Verification checklist after deploy:
 | `button` | Momentary command button |
 | `toggle_button` | Latching on/off control |
 | `select` | Enum drop-down |
-| `chart` | Multi-series SVG line chart (up to 6 series) |
+| `chart` | Multi-series SVG line chart (up to 6 series); `"chart_type": "time_series"` plots a scalar PV against wall-clock time with an axis that switches between seconds, minutes, hours and days (optional `time_window_secs`, `max_points` = retained samples, default 86400); Y-axis decimal places follow the channel display precision (`metadata.display.precision` for ASCII-TCP), falling back to configured metadata and then one decimal place when unavailable; a top-centred `text_update` readout displays the current value with channel units and alarm status, using the same samples as the plot (no extra polling); ASCII-TCP time-series charts record and render every successful poll, including unchanged readings; a selector above the chart switches the window between 60 s, 5/15/30 min, 1/6/12 h and all data, and a "CSV" button downloads every retained sample (`GET /api/widget/{id}/csv`, or the `app.widget.export` IPC command in the desktop IPC shell) |
 | `group` | Layout container for nested widgets |
 
 ## Connection Status
@@ -358,13 +356,13 @@ Explicit screen configurations remain supported without presets or defaults:
 
 ```bash
 # Debug logging
-$env:RUST_LOG="info"; cargo run --example demo_server
+$env:RUST_LOG="info"; cargo run --example demo_web
 
 # Run tests
 cargo test
 
-# Build release (server)
-cargo build --release --example demo_server
+# Build release (web)
+cargo build --release --example demo_web
 
 # Build release (desktop)
 cargo build --release --example demo_desktop --features desktop

@@ -64,11 +64,11 @@ mod test_modbus_bridge {
 
         #[cfg(feature = "epics-pvxs")]
         {
-            ChannelContext::new(epics_ctx, modbus_pool)
+            ChannelContext::with_handles(epics_ctx, modbus_pool)
         }
         #[cfg(not(feature = "epics-pvxs"))]
         {
-            ChannelContext::new(modbus_pool)
+            ChannelContext::with_handles(modbus_pool)
         }
     }
 

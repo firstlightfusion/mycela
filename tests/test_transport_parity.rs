@@ -23,24 +23,6 @@ mod test_transport_parity {
             }],
         });
 
-        #[cfg(feature = "epics-pvxs")]
-        let epics_ctx = Arc::new(Mutex::new(
-            mycela::pvxs::Context::from_env().expect("pvxs context required"),
-        ));
-
-        #[cfg(feature = "modbus")]
-        let modbus_pool = mycela::modbus::pool::ModbusPool::new();
-
-        #[cfg(all(feature = "epics-pvxs", feature = "modbus"))]
-        let channel_ctx = ChannelContext::new(epics_ctx, modbus_pool);
-
-        #[cfg(all(feature = "epics-pvxs", not(feature = "modbus")))]
-        let channel_ctx = ChannelContext::new(epics_ctx);
-
-        #[cfg(all(not(feature = "epics-pvxs"), feature = "modbus"))]
-        let channel_ctx = ChannelContext::new(modbus_pool);
-
-        #[cfg(all(not(feature = "epics-pvxs"), not(feature = "modbus")))]
         let channel_ctx = ChannelContext::new();
 
         AppState {
@@ -55,9 +37,9 @@ mod test_transport_parity {
             #[cfg(feature = "modbus")]
             modbus_start_hook: None,
             #[cfg(feature = "ascii-tcp")]
-            ascii_tcp_task: Arc::new(Mutex::new(None)),
+            ascii_tcp_server_task: Arc::new(Mutex::new(None)),
             #[cfg(feature = "ascii-tcp")]
-            ascii_tcp_start_hook: None,
+            ascii_tcp_start_server_hook: None,
             loopback_token: None,
         }
     }
@@ -104,6 +86,118 @@ mod test_transport_parity {
             .to_string();
 
         assert_eq!(ipc_html, http_html);
+    }
+
+    #[tokio::test]
+    async fn test_time_series_csv_export_parity_http_and_ipc() {
+        use chrono::TimeZone;
+        use mycela::app::widget_csv_export;
+
+        let widget = WidgetConfig {
+            id: "ts1".to_string(),
+            widget_type: WidgetType::Chart,
+            label: "Temperature".to_string(),
+            chart_type: Some("time_series".to_string()),
+            ..Default::default()
+        };
+        let state = make_app_state_with_widget(widget);
+        let t0 = chrono::Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap();
+        {
+            let samples = state.channel_ctx.widget_time_samples("ts1");
+            let mut samples = samples.lock().unwrap();
+            samples.push_back((t0, 1.5));
+            samples.push_back((t0 + chrono::Duration::seconds(1), 2.5));
+        }
+
+        let (http_name, http_csv) = widget_csv_export(&state, "ts1").expect("export available");
+        assert_eq!(http_name, "ts1.csv");
+        assert_eq!(
+            http_csv,
+            "timestamp_utc,Temperature\n2026-01-01T00:00:00.000Z,1.5\n2026-01-01T00:00:01.000Z,2.5\n"
+        );
+
+        let ipc = dispatch_request(
+            &state,
+            make_request(IpcCommand::AppWidgetExport, serde_json::json!({ "widget_id": "ts1" })),
+            None,
+        )
+        .await;
+        assert!(ipc.ok);
+        let result = ipc.result.expect("ipc result present");
+        assert_eq!(result["filename"], http_name);
+        assert_eq!(result["content"], http_csv);
+
+        // Unknown widgets are not exportable over either transport.
+        assert!(widget_csv_export(&state, "missing").is_none());
+        let ipc = dispatch_request(
+            &state,
+            make_request(IpcCommand::AppWidgetExport, serde_json::json!({ "widget_id": "missing" })),
+            None,
+        )
+        .await;
+        assert!(!ipc.ok);
+    }
+
+    #[tokio::test]
+    async fn test_csv_route_serves_attachment_over_http() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let widget = WidgetConfig {
+            id: "ts1".to_string(),
+            widget_type: WidgetType::Chart,
+            label: "Temperature".to_string(),
+            chart_type: Some("time_series".to_string()),
+            ..Default::default()
+        };
+        let state = make_app_state_with_widget(widget);
+        state
+            .channel_ctx
+            .widget_time_samples("ts1")
+            .lock()
+            .unwrap()
+            .push_back((chrono::Utc::now(), 4.0));
+
+        let app = state.screen_routes().with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { mycela::axum::serve(listener, app).await.unwrap() });
+
+        let fetch = |path: &'static str| async move {
+            let mut connection = tokio::net::TcpStream::connect(address).await.unwrap();
+            connection
+                .write_all(
+                    format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            connection.read_to_end(&mut response).await.unwrap();
+            String::from_utf8(response).unwrap()
+        };
+
+        let ok = fetch("/api/widget/ts1/csv").await;
+        let lower = ok.to_ascii_lowercase();
+        assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+        assert!(lower.contains("content-type: text/csv"), "{ok}");
+        assert!(lower.contains("content-disposition: attachment; filename=\"ts1.csv\""), "{ok}");
+        assert!(ok.contains("timestamp_utc,Temperature\n"), "{ok}");
+
+        let missing = fetch("/api/widget/nope/csv").await;
+        assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn test_non_time_series_chart_is_not_exportable() {
+        let widget = WidgetConfig {
+            id: "plain".to_string(),
+            widget_type: WidgetType::Chart,
+            label: "Plain".to_string(),
+            ..Default::default()
+        };
+        let state = make_app_state_with_widget(widget);
+        assert!(mycela::app::widget_csv_export(&state, "plain").is_none());
     }
 
     #[tokio::test]

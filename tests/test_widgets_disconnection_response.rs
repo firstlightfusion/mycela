@@ -109,11 +109,11 @@ mod test_widgets_disconnection_response {
             let epics_ctx = Arc::new(Mutex::new(
                 pvxs::Context::from_env().expect("pvxs context required"),
             ));
-            ChannelContext::new(epics_ctx, pool)
+            ChannelContext::with_handles(epics_ctx, pool)
         }
         #[cfg(not(feature = "epics-pvxs"))]
         {
-            ChannelContext::new(pool)
+            ChannelContext::with_handles(pool)
         }
     }
 
