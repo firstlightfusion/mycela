@@ -70,8 +70,10 @@ pub fn build_app_state(config: AppConfig, loopback_token: Option<String>) -> App
     // Must be called inside a Tokio runtime.
     mycela::app::start_shared_widget_monitors(&state);
 
-    // Register protocol start hooks and spawn any threads from the application's logic
-    // after this returns, e.g. in `main`:
+    // Spawn any threads from the application's logic here.
+    // e.g crate::logic::spawn_control_loop(&state);
+
+    // Register protocol start hooks after `state` returns, e.g. in `main`:
     //     let mut state = build_app_state(config, None);
     //     state.modbus_start_hook = Some(...);
 
