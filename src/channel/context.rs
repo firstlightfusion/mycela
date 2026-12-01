@@ -4,6 +4,9 @@ use dashmap::DashMap;
 use crate::channel::value::ChannelValue;
 use crate::metrics::RuntimeMetrics;
 
+/// Timestamped scalar samples (oldest first) recorded by a `time_series` chart.
+pub type TimeSamples = std::collections::VecDeque<(chrono::DateTime<chrono::Utc>, f64)>;
+
 /// Holds all protocol-level handles needed to create channel streams.
 /// Passed through `AppState` and into every SSE handler.
 /// Add new protocol handles here when new protocols are introduced.
@@ -27,6 +30,11 @@ pub struct ChannelContext {
     pub widget_connected: DashMap<String, watch::Sender<bool>>,
     /// Process-wide rendered widget cache used to fan out one monitor to many clients.
     pub widget_html_bus: DashMap<String, watch::Sender<String>>,
+    /// Per-widget visible time window (seconds, `0` = whole history) chosen at runtime for
+    /// `time_series` charts. Absent until a user changes it; the widget config is the default.
+    pub widget_time_window: DashMap<String, watch::Sender<Option<u64>>>,
+    /// Per-widget sample history of `time_series` charts, kept here so it can be exported.
+    pub widget_time_samples: DashMap<String, Arc<std::sync::Mutex<TimeSamples>>>,
     pub metrics: Arc<RuntimeMetrics>,
 }
 
@@ -54,6 +62,37 @@ impl ChannelContext {
             .entry(widget_id.to_string())
             .or_insert_with(|| watch::channel(true).0)
             .subscribe()
+    }
+
+    /// Set the visible time window of a `time_series` chart (`0` = whole history).
+    /// Running monitors re-render immediately.
+    pub fn set_widget_time_window(&self, widget_id: &str, secs: u64) {
+        match self.widget_time_window.get(widget_id) {
+            Some(tx) => {
+                tx.send_replace(Some(secs));
+            }
+            None => {
+                let (tx, _rx) = watch::channel(Some(secs));
+                self.widget_time_window.insert(widget_id.to_string(), tx);
+            }
+        }
+    }
+
+    /// Subscribe to runtime time-window overrides for a chart. The value is `None` until
+    /// the window has been changed, in which case the widget config applies.
+    pub fn subscribe_widget_time_window(&self, widget_id: &str) -> watch::Receiver<Option<u64>> {
+        self.widget_time_window
+            .entry(widget_id.to_string())
+            .or_insert_with(|| watch::channel(None).0)
+            .subscribe()
+    }
+
+    /// Sample history for a `time_series` chart, created empty on first use.
+    pub fn widget_time_samples(&self, widget_id: &str) -> Arc<std::sync::Mutex<TimeSamples>> {
+        self.widget_time_samples
+            .entry(widget_id.to_string())
+            .or_default()
+            .clone()
     }
 
     /// Publish the latest channel value for a widget onto the value bus.
@@ -145,72 +184,51 @@ impl ChannelContext {
         }
     }
 
-    #[cfg(all(feature = "epics-pvxs", feature = "modbus"))]
-    pub fn new(
-        epics_ctx: Arc<std::sync::Mutex<pvxs::Context>>,
-        modbus_pool: Arc<crate::modbus::pool::ModbusPool>,
-    ) -> Arc<Self> {
-        let metrics = modbus_pool.metrics();
-        Arc::new(Self {
-            local_store: crate::local_channel::LocalStore::new(),
-            epics_ctx,
-            modbus_pool,
-            #[cfg(feature = "modbus-server")]
-            modbus_bridge: crate::modbus::bridge::ModbusBridgeContext::new(),
-            #[cfg(feature = "ascii-tcp")]
-            ascii_tcp_ctx: Arc::new(ascii_tcp::Context::default()),
-            widget_enabled: DashMap::new(),
-            widget_value_bus: DashMap::new(),
-            widget_connected: DashMap::new(),
-            widget_html_bus: DashMap::new(),
-            metrics,
-        })
-    }
-
-    #[cfg(all(feature = "epics-pvxs", not(feature = "modbus")))]
-    pub fn new(epics_ctx: Arc<std::sync::Mutex<pvxs::Context>>) -> Arc<Self> {
-        Arc::new(Self {
-            local_store: crate::local_channel::LocalStore::new(),
-            epics_ctx,
-            #[cfg(feature = "ascii-tcp")]
-            ascii_tcp_ctx: Arc::new(ascii_tcp::Context::default()),
-            widget_enabled: DashMap::new(),
-            widget_value_bus: DashMap::new(),
-            widget_connected: DashMap::new(),
-            widget_html_bus: DashMap::new(),
-            metrics: Arc::new(RuntimeMetrics::default()),
-        })
-    }
-
-    #[cfg(all(not(feature = "epics-pvxs"), feature = "modbus"))]
-    pub fn new(modbus_pool: Arc<crate::modbus::pool::ModbusPool>) -> Arc<Self> {
-        let metrics = modbus_pool.metrics();
-        Arc::new(Self {
-            local_store: crate::local_channel::LocalStore::new(),
-            modbus_pool,
-            #[cfg(feature = "modbus-server")]
-            modbus_bridge: crate::modbus::bridge::ModbusBridgeContext::new(),
-            #[cfg(feature = "ascii-tcp")]
-            ascii_tcp_ctx: Arc::new(ascii_tcp::Context::default()),
-            widget_enabled: DashMap::new(),
-            widget_value_bus: DashMap::new(),
-            widget_connected: DashMap::new(),
-            widget_html_bus: DashMap::new(),
-            metrics,
-        })
-    }
-
-    #[cfg(all(not(feature = "epics-pvxs"), not(feature = "modbus")))]
+    /// Creates a context with every enabled protocol set up from its defaults
+    /// (PVXS context from the environment, a fresh Modbus pool, ...), so the same
+    /// call works for any combination of protocol features.
+    ///
+    /// # Panics
+    /// Panics if the `epics-pvxs` feature is enabled and the PVXS context cannot be created.
     pub fn new() -> Arc<Self> {
+        Self::with_handles(
+            #[cfg(feature = "epics-pvxs")]
+            Arc::new(std::sync::Mutex::new(
+                pvxs::Context::from_env().expect("PVXS context"),
+            )),
+            #[cfg(feature = "modbus")]
+            crate::modbus::pool::ModbusPool::new(),
+        )
+    }
+
+    /// Creates a context from caller-provided protocol handles, for tests or apps that
+    /// share an existing EPICS context or Modbus pool. The arguments present depend on
+    /// which of the `epics-pvxs` and `modbus` features are enabled.
+    pub fn with_handles(
+        #[cfg(feature = "epics-pvxs")] epics_ctx: Arc<std::sync::Mutex<pvxs::Context>>,
+        #[cfg(feature = "modbus")] modbus_pool: Arc<crate::modbus::pool::ModbusPool>,
+    ) -> Arc<Self> {
+        #[cfg(feature = "modbus")]
+        let metrics = modbus_pool.metrics();
+        #[cfg(not(feature = "modbus"))]
+        let metrics = Arc::new(RuntimeMetrics::default());
         Arc::new(Self {
             local_store: crate::local_channel::LocalStore::new(),
+            #[cfg(feature = "epics-pvxs")]
+            epics_ctx,
+            #[cfg(feature = "modbus")]
+            modbus_pool,
+            #[cfg(feature = "modbus-server")]
+            modbus_bridge: crate::modbus::bridge::ModbusBridgeContext::new(),
             #[cfg(feature = "ascii-tcp")]
             ascii_tcp_ctx: Arc::new(ascii_tcp::Context::default()),
             widget_enabled: DashMap::new(),
             widget_value_bus: DashMap::new(),
             widget_connected: DashMap::new(),
             widget_html_bus: DashMap::new(),
-            metrics: Arc::new(RuntimeMetrics::default()),
+            widget_time_window: DashMap::new(),
+            widget_time_samples: DashMap::new(),
+            metrics,
         })
     }
 }

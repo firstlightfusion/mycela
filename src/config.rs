@@ -925,9 +925,16 @@ pub struct WidgetConfig {
     /// Maximum data points for Chart widgets (default: 100)
     #[serde(default)]
     pub max_points: Option<usize>,
-    /// Chart type: "line" (default), "histogram", "scatter", "scatter_histogram"
+    /// Chart type: "line" (default), "histogram", "scatter", "scatter_histogram",
+    /// "time_series" (scalar PV plotted against wall-clock time; `max_points` is the
+    /// retained sample count, default 86400)
     #[serde(default)]
     pub chart_type: Option<String>,
+    /// Initial visible trailing window in seconds for `chart_type = "time_series"`.
+    /// When omitted the x-axis fits the whole history. Users can change it at runtime
+    /// from the chart's selector (60 s … 12 h, or all data).
+    #[serde(default)]
+    pub time_window_secs: Option<u64>,
     /// X-axis label
     #[serde(default)]
     pub axis_label_x: Option<String>,

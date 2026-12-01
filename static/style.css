@@ -1188,6 +1188,47 @@ input[type="number"] {
     height: auto;
 }
 
+.chart-current-value {
+    display: flex;
+    justify-content: center;
+    margin-bottom: 0.5rem;
+}
+
+.chart-current-value > .widget-inner {
+    width: auto;
+    max-width: 100%;
+    flex-direction: column;
+    gap: 0.25rem;
+}
+
+/* Time-series chart: window selector above the chart */
+.chart-toolbar {
+    justify-content: flex-end;
+    margin-bottom: 0.25rem;
+}
+
+.chart-window-select {
+    min-width: 120px;
+    padding-top: 0.3rem;
+    padding-bottom: 0.3rem;
+}
+
+.chart-download-btn {
+    padding: 0.3rem 0.6rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background-color: var(--bg-secondary);
+    color: var(--text-primary);
+    font-family: var(--font-monospace);
+    font-size: 0.85rem;
+    text-decoration: none;
+    white-space: nowrap;
+}
+
+.chart-download-btn:hover {
+    border-color: var(--accent);
+}
+
 /* Fallback when chart has no data yet */
 .chart-placeholder {
     display: flex;

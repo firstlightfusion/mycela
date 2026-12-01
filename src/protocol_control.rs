@@ -170,14 +170,14 @@ pub fn start_ascii_tcp_runtime(state: &AppState) -> Result<(), ProtocolControlEr
         ));
     }
 
-    let Some(hook) = state.ascii_tcp_start_hook.as_ref() else {
+    let Some(hook) = state.ascii_tcp_start_server_hook.as_ref() else {
         return Err(ProtocolControlError::Operation(
             "ASCII TCP start hook is not configured".to_string(),
         ));
     };
 
     let task = hook(state)?;
-    *state.ascii_tcp_task.lock().unwrap() = Some(task);
+    *state.ascii_tcp_server_task.lock().unwrap() = Some(task);
     Ok(())
 }
 
@@ -190,7 +190,7 @@ pub fn start_ascii_tcp_runtime(_state: &AppState) -> Result<(), ProtocolControlE
 
 #[cfg(feature = "ascii-tcp")]
 pub fn stop_ascii_tcp_runtime(state: &AppState) -> Result<(), ProtocolControlError> {
-    let task = state.ascii_tcp_task.lock().unwrap().take();
+    let task = state.ascii_tcp_server_task.lock().unwrap().take();
     let Some(task) = task else {
         return Err(ProtocolControlError::NotRunning(
             "ASCII TCP server is not running",

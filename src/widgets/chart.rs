@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 // ─── Chart colours (dark-theme friendly) ────────────────────────────────────
 
-const SERIES_COLORS: &[RGBColor] = &[
+pub(super) const SERIES_COLORS: &[RGBColor] = &[
     RGBColor(0, 204, 102),   // green  (--alarm-none)
     RGBColor(100, 180, 255), // blue
     RGBColor(255, 165, 0),   // orange
@@ -16,15 +16,15 @@ const SERIES_COLORS: &[RGBColor] = &[
     RGBColor(0, 200, 200),   // cyan
 ];
 
-const CHART_BG: RGBColor = RGBColor(30, 30, 36);
-const CHART_GRID: RGBColor = RGBColor(58, 58, 66);
-const CHART_TEXT: RGBColor = RGBColor(160, 160, 170);
-const CHART_WIDTH: u32 = 640;
-const CHART_HEIGHT: u32 = 300;
+pub(super) const CHART_BG: RGBColor = RGBColor(30, 30, 36);
+pub(super) const CHART_GRID: RGBColor = RGBColor(58, 58, 66);
+pub(super) const CHART_TEXT: RGBColor = RGBColor(160, 160, 170);
+pub(super) const CHART_WIDTH: u32 = 640;
+pub(super) const CHART_HEIGHT: u32 = 300;
 
 // ─── Rendering helpers ───────────────────────────────────────────────────────
 
-fn y_range(series: &[(&str, &[f64])]) -> (f64, f64) {
+pub(super) fn y_range(series: &[(&str, &[f64])]) -> (f64, f64) {
     let (y_min, y_max) = series
         .iter()
         .flat_map(|(_, d)| d.iter())
@@ -541,6 +541,9 @@ impl Chart {
         ctx: Arc<ChannelContext>,
         tx: tokio::sync::mpsc::UnboundedSender<String>,
     ) {
+        if config.chart_type.as_deref() == Some("time_series") {
+            return super::chart_datetime::run_monitor_async(config, ctx, tx).await;
+        }
         let ctx_clone = ctx.clone();
         let widget_id = config.id.clone();
         let ctx_publish = ctx_clone.clone();
@@ -574,7 +577,7 @@ impl Chart {
 // ─── Tooltip helpers ─────────────────────────────────────────────────────────
 
 /// Build a chart-specific tooltip that lists every PV and which axis/series it maps to.
-fn build_chart_tooltip(config: &WidgetConfig, raw: &ChannelValue) -> String {
+pub(super) fn build_chart_tooltip(config: &WidgetConfig, raw: &ChannelValue) -> String {
     use crate::config::ProtocolConfig;
     let chart_type = config.chart_type.as_deref().unwrap_or("line");
     let x_label = config.axis_label_x.as_deref().unwrap_or("").to_string();
@@ -602,6 +605,7 @@ fn build_chart_tooltip(config: &WidgetConfig, raw: &ChannelValue) -> String {
         "histogram" => "Histogram",
         "scatter" => "Scatter",
         "scatter_histogram" => "Scatter + Histogram",
+        "time_series" => "Time series",
         _ => "Line",
     };
     t.push_str(&format!("Chart type: {}\n", type_str));
@@ -614,53 +618,14 @@ fn build_chart_tooltip(config: &WidgetConfig, raw: &ChannelValue) -> String {
         t.push_str(&format!("Y-axis: {}\n", y_label));
     }
 
-    t.push('\n');
+    t.push_str(&format!("Channel: {}\n", config.channel_address()));
 
-    // Per-PV / per-series breakdown
-    match chart_type {
-        "scatter" | "scatter_histogram" => {
-            // pv_name → X axis, first name in pv_names → Y axis
-            #[cfg(feature = "epics-pvxs")]
-            if let Some(epics) = config.epics_pvxs() {
-                t.push_str(&format!("X data:  {}\n", epics.pv_name));
-                if let Some(names) = &epics.pv_names {
-                    if let Some(y_pv) = names.first() {
-                        t.push_str(&format!("Y data:  {}\n", y_pv));
-                    }
-                }
-            } else {
-                t.push_str(&format!("Channel: {}\n", config.channel_address()));
-            }
-            #[cfg(not(feature = "epics-pvxs"))]
-            t.push_str(&format!("Channel: {}\n", config.channel_address()));
-        }
-        "histogram" => {
-            t.push_str(&format!("Data PV: {}\n", config.channel_address()));
-        }
-        _ => {
-            // Line chart — list all series PVs
-            let series_pvs = collect_series_pvs(config);
-            for (idx, pv) in series_pvs.iter().enumerate() {
-                t.push_str(&format!("Series {}: {}\n", idx + 1, pv));
-            }
-        }
-    }
-
-    // Standard PV metadata (from the normalised ChannelValue fields)
-    t.push('\n');
     if !raw.primary_meta.description.is_empty() {
         t.push_str(&format!("{}\n", raw.primary_meta.description));
     }
     if !raw.units.is_empty() {
         t.push_str(&format!("Units: {}\n", raw.units));
     }
-    if raw.display_low != 0.0 || raw.display_high != 0.0 {
-        t.push_str(&format!(
-            "Display range: {:.2} – {:.2}\n",
-            raw.display_low, raw.display_high
-        ));
-    }
-
     let sev_str = match raw.alarm_severity {
         0 => "No Alarm",
         1 => "Minor",
@@ -851,9 +816,9 @@ pub fn render_inner_disconnected_with_last(config: &WidgetConfig, last_value: Op
     )
 }
 
-fn render_chart_html(
+pub(super) fn render_chart_html(
     config: &WidgetConfig,
-    _display_value: Option<String>, // kept for future scalar fallback
+    current_value: Option<Markup>,
     _alarm_class: &str,
     icon: Option<&str>,
     tooltip: &str,
@@ -862,6 +827,11 @@ fn render_chart_html(
     html! {
         div class="widget-inner" {
             div class="chart-container" {
+                @if let Some(current_value) = current_value {
+                    div class="chart-current-value" {
+                        (current_value)
+                    }
+                }
                 @if !svg_content.is_empty() {
                     (PreEscaped(svg_content))
                 } @else {
@@ -882,6 +852,9 @@ fn render_chart_html(
 }
 
 pub fn render_chart(widget: &WidgetConfig) -> Markup {
+    if widget.chart_type.as_deref() == Some("time_series") {
+        return super::chart_datetime::render_shell(widget);
+    }
     html! {
         div style=[super::widget_container_style(widget)]
             data-widget-id=(widget.id)

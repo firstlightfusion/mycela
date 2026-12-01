@@ -142,7 +142,10 @@
         }
 
         const option = select.options[select.selectedIndex];
-        display.textContent = option ? option.textContent : select.value;
+        const text = option ? option.textContent : select.value;
+        if (display.textContent !== text) {
+            display.textContent = text;
+        }
     }
 
     function validateWidgetInput(element) {
@@ -567,6 +570,56 @@
         }, 0);
     }
 
+    function downloadChartCsvViaIpc(link) {
+        const widgetId = link.getAttribute('data-csv-widget');
+        const request = {
+            v: 1,
+            kind: 'request',
+            id: requestId('export-'),
+            cmd: 'app_widget_export',
+            token: window.MYCELA_IPC_TOKEN || null,
+            payload: { widget_id: widgetId },
+            ts: Date.now()
+        };
+
+        if (!window.__MYCELA_TRANSPORT_PENDING) {
+            window.__MYCELA_TRANSPORT_PENDING = new Map();
+        }
+
+        window.__MYCELA_TRANSPORT_PENDING.set(request.id, function(response) {
+            if (!response.ok || !response.result) {
+                setStatusHtml(link, '<span class="write-err">' + ((response.error && response.error.message) || 'Export failed') + '</span>');
+                return;
+            }
+            const blob = new Blob([response.result.content], { type: (response.result.mime || 'text/csv') + ';charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            const anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.download = response.result.filename || 'chart.csv';
+            document.body.appendChild(anchor);
+            anchor.click();
+            document.body.removeChild(anchor);
+            window.setTimeout(function() { URL.revokeObjectURL(url); }, 10000);
+        });
+
+        window.ipc.postMessage(JSON.stringify(request));
+    }
+
+    function syncChartWindowSelects() {
+        document.querySelectorAll('.chart-window-state').forEach(function(state) {
+            const root = state.closest('.chart-timeseries');
+            const select = root && root.querySelector('.chart-window-select');
+            const secs = state.getAttribute('data-window-secs');
+            if (!select) {
+                return;
+            }
+            if (select !== document.activeElement && select.value !== secs) {
+                select.value = secs;
+            }
+            updateSelectDisplay(select);
+        });
+    }
+
     function bootstrap() {
         if (!window.__MYCELA_IPC_DELIVER) {
             window.__MYCELA_IPC_DELIVER = function(response) {
@@ -627,6 +680,24 @@
         document.querySelectorAll('[data-myce-api-path]').forEach(bindActionButton);
         document.querySelectorAll('[data-myce-status-path]').forEach(runStatusRequest);
         bindWidgetWrites(document);
+        // Time-series charts re-render the swapped area on every sample; mirror the server's
+        // current window into the (non-swapped) selector, e.g. after a reload or from another client.
+        new MutationObserver(syncChartWindowSelects).observe(document.body, { childList: true, subtree: true });
+        // Over HTTP the CSV button is a plain download link; in the IPC desktop shell there is no
+        // HTTP route, so fetch the CSV over IPC and save it as a blob.
+        document.body.addEventListener('click', function(event) {
+            const link = event.target instanceof Element ? event.target.closest('.chart-download-btn') : null;
+            if (link && isIpcTransport()) {
+                event.preventDefault();
+                downloadChartCsvViaIpc(link);
+            }
+        });
+        // The selector is outside the swapped area, so refresh its label on every change (HTTP and IPC).
+        document.body.addEventListener('change', function(event) {
+            if (event.target instanceof HTMLSelectElement && event.target.classList.contains('chart-window-select')) {
+                updateSelectDisplay(event.target);
+            }
+        });
         window.addEventListener('beforeunload', unsubscribeCurrentScreen, { once: true });
         window.addEventListener('pagehide', unsubscribeCurrentScreen, { once: true });
         subscribeCurrentScreen();

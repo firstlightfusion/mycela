@@ -101,6 +101,8 @@ pub fn ascii_tcp_stream(
             tokio::time::interval(Duration::from_millis(a.min_poll_interval_ms.max(50)));
         let mut was_connected = false;
         let mut last_value_str: Option<String> = None;
+        let emit_every_reading = crate::widgets::chart_datetime::is_time_series(&config)
+            || a.response_mode == AsciiResponseMode::Presence;
 
         // A listen-only poll already blocks until a line arrives. Pacing it would leave gaps in
         // which unsolicited lines are missed, so it only backs off after a failure.
@@ -131,11 +133,8 @@ pub fn ascii_tcp_stream(
                         cv.value_str = reading.text;
                     }
 
-                    // Presence pulses are events in their own right (e.g. a heartbeat), not a
-                    // value the UI displays, so every accepted pulse must propagate even though
-                    // it never differs from the last one.
-                    let is_repeat_pulse = a.response_mode == AsciiResponseMode::Presence;
-                    if is_repeat_pulse || last_value_str.as_deref() != Some(&cv.value_str) {
+                    // Time-series samples and presence pulses must propagate even when unchanged.
+                    if emit_every_reading || last_value_str.as_deref() != Some(&cv.value_str) {
                         last_value_str = Some(cv.value_str.clone());
                         yield ChannelEvent::Value(cv);
                     }

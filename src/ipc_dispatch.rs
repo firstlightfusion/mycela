@@ -21,6 +21,11 @@ struct WidgetWritePayload {
 }
 
 #[derive(Deserialize)]
+struct WidgetExportPayload {
+    widget_id: String,
+}
+
+#[derive(Deserialize)]
 struct ChannelReadPayload {
     widget_id: String,
     #[serde(default)]
@@ -168,6 +173,34 @@ pub async fn dispatch_request(
                     }),
                     ts: chrono::Utc::now().timestamp_millis(),
                 }
+            }
+        }
+        IpcCommand::AppWidgetExport => {
+            let payload = match serde_json::from_value::<WidgetExportPayload>(request.payload) {
+                Ok(payload) => payload,
+                Err(error) => {
+                    return error_response(
+                        &request.id,
+                        IpcErrorCode::PayloadInvalid,
+                        &format!("Invalid widget export payload: {}", error),
+                    );
+                }
+            };
+            match crate::app::widget_csv_export(state, &payload.widget_id) {
+                Some((filename, csv)) => ok_response(
+                    &request.id,
+                    json!({
+                        "widget_id": payload.widget_id,
+                        "filename": filename,
+                        "mime": "text/csv",
+                        "content": csv,
+                    }),
+                ),
+                None => error_response(
+                    &request.id,
+                    IpcErrorCode::PayloadInvalid,
+                    &format!("Widget '{}' is not a time-series chart", payload.widget_id),
+                ),
             }
         }
         IpcCommand::EpicsServerStart => {

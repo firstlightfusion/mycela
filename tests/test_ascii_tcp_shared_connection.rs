@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use futures::StreamExt;
 use mycela::channel::ChannelEvent;
-use mycela::config::{ProtocolConfig, WidgetConfig};
+use mycela::config::{ProtocolConfig, WidgetConfig, WidgetType};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
@@ -151,4 +151,64 @@ async fn dropping_the_stream_stops_polling() {
     let after_drop = requests.load(std::sync::atomic::Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), after_drop);
+}
+
+#[tokio::test]
+async fn time_series_records_and_renders_unchanged_readings_on_each_poll() {
+    let port = spawn_device().await;
+    let mut config = widget(port, "temperature", serde_json::json!({
+        "read_command": "NUM?", "read_response": "NUM=%f", "response_mode": "number"
+    }), "double");
+    config.widget_type = WidgetType::Chart;
+    config.chart_type = Some("time_series".to_string());
+    config.max_points = Some(2);
+    config.time_window_secs = Some(60);
+    let ctx = mycela::channel::ChannelContext::new();
+    let samples = ctx.widget_time_samples(&config.id);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let monitor = tokio::spawn(mycela::widgets::run_widget_monitor_html_async(config, ctx, tx));
+
+    let result = tokio::time::timeout(Duration::from_secs(2), async {
+        let mut last_timestamp = None;
+        for poll in 1..=3 {
+            let html = rx.recv().await.expect("chart monitor ended");
+            assert!(html.contains("<svg"), "missing chart on poll {poll}");
+            let history = samples.lock().unwrap();
+            assert_eq!(history.len(), poll.min(2));
+            assert!(history.iter().all(|(_, value)| *value == 42.0));
+            let timestamp = history.back().unwrap().0;
+            if let Some(previous) = last_timestamp {
+                assert!(timestamp > previous, "poll did not add a new sample");
+            }
+            last_timestamp = Some(timestamp);
+        }
+    }).await;
+    monitor.abort();
+    assert!(result.is_ok(), "unchanged polls must each record a sample and render HTML");
+}
+
+#[tokio::test]
+async fn ordinary_widgets_still_suppress_unchanged_readings() {
+    let port = spawn_device().await;
+    let config = widget(port, "num", serde_json::json!({
+        "read_command": "NUM?", "read_response": "NUM=%f", "response_mode": "number"
+    }), "double");
+    let mut stream = Box::pin(mycela::ascii_tcp_client::ascii_tcp_stream(
+        Arc::new(config),
+        Arc::new(ascii_tcp::Context::default()),
+    ));
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match stream.next().await {
+                Some(ChannelEvent::Connected) => {}
+                Some(ChannelEvent::Value(cv)) => {
+                    assert_eq!(cv.raw_value, 42.0);
+                    break;
+                }
+                event => panic!("unexpected event: {event:?}"),
+            }
+        }
+    }).await.expect("initial reading timed out");
+
+    assert!(tokio::time::timeout(Duration::from_millis(200), stream.next()).await.is_err());
 }

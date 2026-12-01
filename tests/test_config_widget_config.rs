@@ -173,6 +173,27 @@ mod test_config_widget_config {
         assert_eq!(alarm.high_alarm_limit, 90.0);
     }
 
+    #[test]
+    fn test_demo_time_series_charts_share_one_served_pv() {
+        let config = AppConfig::load("examples/demo_app.json").unwrap();
+        let auto = find_widget_in_screens(&config, "epics_chart_time_auto").unwrap();
+        let windowed = find_widget_in_screens(&config, "epics_chart_time_window").unwrap();
+
+        assert_eq!(auto.chart_type.as_deref(), Some("time_series"));
+        assert_eq!(auto.time_window_secs, None);
+        assert_eq!(windowed.chart_type.as_deref(), Some("time_series"));
+        assert_eq!(windowed.time_window_secs, Some(60));
+        assert_eq!(auto.channel_address(), windowed.channel_address());
+        assert!(auto.epics_pvxs().unwrap().server.is_some());
+        assert!(windowed.epics_pvxs().unwrap().server.is_none());
+
+        let pressure = find_widget_in_screens(&config, "epics_chart_time_pressure").unwrap();
+        assert_eq!(pressure.chart_type.as_deref(), Some("time_series"));
+        assert_eq!(pressure.time_window_secs, Some(300));
+        assert_ne!(pressure.channel_address(), auto.channel_address());
+        assert!(pressure.epics_pvxs().unwrap().server.is_some());
+    }
+
     fn layout(widgets: &[WidgetConfig]) -> Vec<(String, Vec<(WidgetType, String)>)> {
         widgets
             .iter()

@@ -133,7 +133,7 @@
         {
           "id": "epics_trends", "type": "group", "label": "Charts", "level": 1,
           "description": "EPICS array PVs: time series, histogram and scatter",
-          "size": { "width": "1000px", "height": "1000px" },
+          "size": { "width": "1000px", "height": "1800px" },
           "children": [
             {
               "id": "epics_chart_temperature", "type": "chart", "label": "Temperature History",
@@ -141,6 +141,27 @@
               "axis_label_x": "Sample", "axis_label_y": "Temperature (°C)",
               "description": "Single-series rolling line chart",
               "protocol": { "pv_name": "demo:temp:sensor", "server": { "metadata": { "display": { "limit_low": 15.0, "limit_high": 35.0, "description": "Ambient temperature sensor", "precision": 2, "units": "°C" } } } }
+            },
+            {
+              "id": "epics_chart_time_auto", "type": "chart", "label": "Temperature vs Time",
+              "data_type": "double", "chart_type": "time_series", "max_points": 86400,
+              "axis_label_x": "Time", "axis_label_y": "Temperature (°C)",
+              "description": "Time-series chart fitting the whole history — x-axis units grow from seconds to minutes to hours",
+              "protocol": { "pv_name": "demo:temp:trend", "server": { "metadata": { "display": { "limit_low": 15.0, "limit_high": 35.0, "description": "Ambient temperature trend", "precision": 2, "units": "°C" } } } }
+            },
+            {
+              "id": "epics_chart_time_window", "type": "chart", "label": "Temperature — last 60 s",
+              "data_type": "double", "chart_type": "time_series", "time_window_secs": 60,
+              "axis_label_x": "Time", "axis_label_y": "Temperature (°C)",
+              "description": "Same PV as above with a fixed 60 s trailing window",
+              "protocol": { "pv_name": "demo:temp:trend", "server": null }
+            },
+            {
+              "id": "epics_chart_time_pressure", "type": "chart", "label": "Pressure — last 5 min",
+              "data_type": "double", "chart_type": "time_series", "time_window_secs": 300,
+              "axis_label_x": "Time", "axis_label_y": "Pressure (bar)",
+              "description": "Independent time-series chart starting at a 5 min window — use the selector to change it",
+              "protocol": { "pv_name": "demo:pressure:trend", "server": { "metadata": { "display": { "limit_low": 0.0, "limit_high": 10.0, "description": "Process pressure trend", "precision": 2, "units": "bar" } } } }
             },
             {
               "id": "epics_chart_multi", "type": "chart", "label": "Process Trends",

@@ -32,6 +32,7 @@ pub const CANCEL_SVG: &str = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDov
 
 pub mod button;
 pub mod chart;
+pub mod chart_datetime;
 pub mod gauge;
 pub mod group;
 pub mod hidden;
@@ -76,6 +77,14 @@ pub fn collect_data_widgets(widgets: &[WidgetConfig]) -> Vec<WidgetConfig> {
         }
     }
     result
+}
+
+/// Recursively count every widget in a tree, including Group containers and all their descendants.
+fn count_all_widgets(widgets: &[WidgetConfig]) -> usize {
+    widgets
+        .iter()
+        .map(|w| 1 + w.children.as_deref().map_or(0, count_all_widgets))
+        .sum()
 }
 
 ///
@@ -293,9 +302,10 @@ pub fn render_screen_with_options(
                 }
 
                 footer {
+                    @let count = count_all_widgets(&config.widgets);
                     p class="screen-footer" {
                         "Screen: " (config.id) " | "
-                        span class="widget-count" { (config.widgets.len()) " widgets" }
+                        span class="widget-count" { (count) " widgets" }
                     }
                 }
             }
@@ -394,6 +404,11 @@ pub async fn write_channel(
     value_str: String,
     channel_ctx: Arc<ChannelContext>,
 ) -> Markup {
+    if config.widget_type == WidgetType::Chart
+        && config.chart_type.as_deref() == Some("time_series")
+    {
+        return chart_datetime::apply_window_write(&config, &channel_ctx, &value_str);
+    }
     if let Some(err) = check_control_limits(&config, &value_str) {
         return err;
     }

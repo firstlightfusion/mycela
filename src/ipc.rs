@@ -18,6 +18,8 @@ pub enum IpcCommand {
     AppScreenUnsubscribe,
     #[serde(rename = "app.widget.write", alias = "app_widget_write")]
     AppWidgetWrite,
+    #[serde(rename = "app.widget.export", alias = "app_widget_export")]
+    AppWidgetExport,
     #[serde(rename = "epics.server.start", alias = "epics_server_start")]
     EpicsServerStart,
     #[serde(rename = "epics.server.stop", alias = "epics_server_stop")]

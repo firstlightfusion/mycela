@@ -1,7 +1,7 @@
 pub mod context;
 pub mod value;
 
-pub use self::context::ChannelContext;
+pub use self::context::{ChannelContext, TimeSamples};
 pub use self::value::{ChannelValue, PrimaryMeta};
 
 use std::sync::Arc;

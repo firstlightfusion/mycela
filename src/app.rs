@@ -12,7 +12,7 @@ use crate::{
 };
 use axum::{
     extract::{Form, Path, State},
-    http::StatusCode,
+    http::{header, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         Html, IntoResponse, Response,
@@ -40,7 +40,7 @@ pub type ModbusStartHook = Arc<
 >;
 
 #[cfg(feature = "ascii-tcp")]
-pub type AsciiTcpStartHook = Arc<
+pub type AsciiTcpStartServerHook = Arc<
     dyn Fn(&AppState) -> Result<tokio::task::JoinHandle<()>, ProtocolControlError> + Send + Sync,
 >;
 
@@ -72,10 +72,10 @@ pub struct AppState {
     pub modbus_start_hook: Option<ModbusStartHook>,
     /// Handle for the background ASCII TCP server task.
     #[cfg(feature = "ascii-tcp")]
-    pub ascii_tcp_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    pub ascii_tcp_server_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// Optional callback to construct the app-specific ASCII TCP server task.
     #[cfg(feature = "ascii-tcp")]
-    pub ascii_tcp_start_hook: Option<AsciiTcpStartHook>,
+    pub ascii_tcp_start_server_hook: Option<AsciiTcpStartServerHook>,
 }
 
 impl AppState {
@@ -126,7 +126,7 @@ impl AppState {
         #[cfg(feature = "ascii-tcp")]
         {
             return self
-                .ascii_tcp_task
+                .ascii_tcp_server_task
                 .lock()
                 .unwrap()
                 .as_ref()
@@ -147,6 +147,7 @@ impl AppState {
     /// - `GET /stream/all`                  → SSE for every widget across all screens
     /// - `GET /stream/widget/{widget_id}`   → SSE for a single widget
     /// - `POST /api/widget/{widget_id}/set` → write a widget value
+    /// - `GET /api/widget/{widget_id}/csv`  → download a `time_series` chart's data as CSV
     ///
     /// Append your own custom routes (simulators, status APIs, static files)
     /// before calling `.with_state(state)`.
@@ -159,6 +160,28 @@ impl AppState {
             .route("/stream/widget/{widget_id}", get(stream_widget))
             .route("/api/metrics", get(runtime_metrics))
             .route("/api/widget/{widget_id}/set", post(write_widget))
+            .route("/api/widget/{widget_id}/csv", get(export_widget_csv))
+    }
+
+    /// Build a [`Router`] with the protocol start/stop/status endpoints that `api`
+    /// buttons and status badges in the config point at:
+    /// - `POST /api/server/{start,stop}` and `GET /api/server/status` (EPICS)
+    /// - `POST /api/modbus/{start,stop}` and `GET /api/modbus/status`
+    /// - `POST /api/ascii-tcp/{start,stop}` and `GET /api/ascii-tcp/status`
+    ///
+    /// Starting a protocol runs the matching start hook on [`AppState`]. Merge it into
+    /// your router before calling `.with_state(state)`.
+    pub fn protocol_control_routes(&self) -> Router<AppState> {
+        Router::new()
+            .route("/api/server/start", post(start_server))
+            .route("/api/server/stop", post(stop_server))
+            .route("/api/server/status", get(server_status))
+            .route("/api/modbus/start", post(start_modbus))
+            .route("/api/modbus/stop", post(stop_modbus))
+            .route("/api/modbus/status", get(modbus_status))
+            .route("/api/ascii-tcp/start", post(start_ascii_tcp))
+            .route("/api/ascii-tcp/stop", post(stop_ascii_tcp))
+            .route("/api/ascii-tcp/status", get(ascii_tcp_status))
     }
 
     /// Force a value of a widget by ID.
@@ -287,6 +310,48 @@ pub async fn runtime_metrics(
     State(state): State<AppState>,
 ) -> axum::Json<crate::metrics::RuntimeMetricsSnapshot> {
     axum::Json(state.channel_ctx.metrics.snapshot())
+}
+
+// --- Widget CSV export -------------------------------------------------------
+
+/// CSV export of a `time_series` chart as `(file name, csv text)`.
+///
+/// Shared by the HTTP route and the IPC `app.widget.export` command.
+/// Returns `None` when the widget doesn't exist or isn't a time-series chart.
+pub fn widget_csv_export(state: &AppState, widget_id: &str) -> Option<(String, String)> {
+    let widget = state
+        .config
+        .screens
+        .iter()
+        .flat_map(|s| widgets::collect_data_widgets(&s.widgets))
+        .find(|w| w.id == widget_id)?;
+    if !widgets::chart_datetime::is_time_series(&widget) {
+        return None;
+    }
+    Some((
+        widgets::chart_datetime::csv_filename(&widget),
+        widgets::chart_datetime::export_csv(&widget, &state.channel_ctx),
+    ))
+}
+
+pub async fn export_widget_csv(
+    Path(widget_id): Path<String>,
+    State(state): State<AppState>,
+) -> Response {
+    match widget_csv_export(&state, &widget_id) {
+        Some((filename, csv)) => (
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{filename}\""),
+                ),
+            ],
+            csv,
+        )
+            .into_response(),
+        None => (StatusCode::NOT_FOUND, "Not a time-series chart").into_response(),
+    }
 }
 
 // --- Widget write ------------------------------------------------------------
@@ -423,6 +488,45 @@ pub async fn render_screen(
 
 // --- Server control ----------------------------------------------------------
 
+pub async fn start_server(State(state): State<AppState>) -> Response {
+    tracing::info!("POST /api/server/start");
+    match protocol_control::start_epics_runtime(&state).await {
+        Ok(()) => Html(
+            maud::html! {
+                div class="success" hx-swap-oob="true" id="server-status" {
+                    span { "EPICS Server Running" }
+                }
+            }
+            .into_string(),
+        )
+        .into_response(),
+        Err(ProtocolControlError::AlreadyRunning(_)) => (
+            StatusCode::BAD_REQUEST,
+            Html(
+                maud::html! { div class="warning" { "EPICS Server is already running" } }
+                    .into_string(),
+            ),
+        )
+            .into_response(),
+        Err(ProtocolControlError::Operation(e)) => {
+            tracing::error!("Failed to start server: {}", e);
+            (
+                StatusCode::BAD_REQUEST,
+                Html(maud::html! { div class="error" { "Error: " (e.to_string()) } }.into_string()),
+            )
+                .into_response()
+        }
+        Err(e) => {
+            tracing::error!("Failed to start server: {}", e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Html(maud::html! { div class="error" { "Internal error" } }.into_string()),
+            )
+                .into_response()
+        }
+    }
+}
+
 pub async fn stop_server(State(state): State<AppState>) -> Response {
     tracing::info!("POST /api/server/stop");
     stop_server_impl(state).await
@@ -491,6 +595,34 @@ pub async fn server_status(State(state): State<AppState>) -> Html<String> {
 }
 
 // --- Modbus control ----------------------------------------------------------
+
+pub async fn start_modbus(State(state): State<AppState>) -> Response {
+    tracing::info!("POST /api/modbus/start");
+    match protocol_control::start_modbus_runtime(&state) {
+        Ok(()) => Html(
+            maud::html! {
+                div id="modbus-status" class="success" hx-swap-oob="true" {
+                    span { "Modbus TCP Running" }
+                }
+            }
+            .into_string(),
+        )
+        .into_response(),
+        Err(ProtocolControlError::AlreadyRunning(_)) => (
+            StatusCode::BAD_REQUEST,
+            Html(maud::html! { div class="warning" { "Modbus TCP is already running" } }.into_string()),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::error!("Failed to start Modbus TCP: {}", e);
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Html(maud::html! { div class="error" { "Internal error" } }.into_string()),
+            )
+                .into_response()
+        }
+    }
+}
 
 pub async fn stop_modbus(State(state): State<AppState>) -> Response {
     tracing::info!("POST /api/modbus/stop");
