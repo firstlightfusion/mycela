@@ -178,12 +178,20 @@ pub fn render_inner_disconnected_with_last(config: &WidgetConfig, last_value: Op
         );
     }
 
+    // Never connected: take the scale and units from the configured metadata so the
+    // placeholder matches the connected layout.
+    let meta_display = config.metadata.as_ref().and_then(|md| md.display.as_ref());
+    let (min, max) = meta_display
+        .map(|d| gauge_range(d.limit_low, d.limit_high))
+        .unwrap_or((0.0, 100.0));
+    let units = meta_display.map(|d| d.units.as_str()).unwrap_or("");
+
     render_gauge_html(
         config,
         "--",
-        "",
-        0.0,
-        100.0,
+        units,
+        min,
+        max,
         0.0,
         "gauge alarm-disconnected",
         Some(super::OFFLINE_SVG),
@@ -213,6 +221,50 @@ fn gauge_range(display_low: f64, display_high: f64) -> (f64, f64) {
     } else {
         (0.0, 100.0)
     }
+}
+
+const DEFAULT_TICK_COUNT: usize = 5;
+const MAX_TICKS: usize = 200;
+
+/// A usable `tick_interval` is finite and positive, and yields at most `MAX_TICKS` ticks.
+fn valid_tick_interval(interval: Option<f64>, range: f64) -> Option<f64> {
+    interval.filter(|i| i.is_finite() && *i > 0.0 && range / i <= MAX_TICKS as f64)
+}
+
+/// Axis ticks as `(value, percent along the bar)`. With a valid `tick_interval` they start
+/// at `min` and repeat every interval up to `max`; otherwise 5 evenly-spaced intervals.
+fn gauge_ticks(min: f64, max: f64, interval: Option<f64>) -> Vec<(f64, f64)> {
+    let range = max - min;
+    match valid_tick_interval(interval, range) {
+        Some(step) => {
+            let count = (range / step + 1e-9).floor() as usize;
+            (0..=count)
+                .map(|i| {
+                    let val = min + i as f64 * step;
+                    (val, ((val - min) / range * 100.0).clamp(0.0, 100.0))
+                })
+                .collect()
+        }
+        None => (0..=DEFAULT_TICK_COUNT)
+            .map(|i| {
+                let frac = i as f64 / DEFAULT_TICK_COUNT as f64;
+                (min + frac * range, frac * 100.0)
+            })
+            .collect(),
+    }
+}
+
+/// Decimals needed to show the interval exactly (at least 1, at most 4).
+fn tick_label_decimals(interval: Option<f64>) -> usize {
+    let Some(step) = interval.filter(|i| i.is_finite() && *i > 0.0) else {
+        return 1;
+    };
+    (1..=4)
+        .find(|d| {
+            let scaled = step * 10f64.powi(*d as i32);
+            (scaled - scaled.round()).abs() < 1e-6
+        })
+        .unwrap_or(4)
 }
 
 fn render_gauge_html(
@@ -254,18 +306,8 @@ fn render_gauge_html(
         "gauge-display"
     };
 
-    // Graduated axis: 5 evenly-spaced ticks from min to max
-    let tick_count = 5;
-    let range = max - min;
-    let ticks: Vec<(f64, f64)> = (0..=tick_count)
-        .map(|i| {
-            let frac = i as f64 / tick_count as f64;
-            let val = min + frac * range;
-            let pct = frac * 100.0;
-            (val, pct)
-        })
-        .collect();
-
+    let ticks = gauge_ticks(min, max, config.tick_interval);
+    let tick_decimals = tick_label_decimals(config.tick_interval);
     html! {
         div class={
             "widget-inner"
@@ -326,7 +368,7 @@ fn render_gauge_html(
                             @let pos = if vertical { format!("bottom:{:.2}%", pct) } else { format!("left:{:.2}%", pct) };
                             span class="gauge-tick" style=(pos) {
                                 span class="gauge-tick-mark" {}
-                                span class="gauge-tick-label" { (format!("{:.1}", val)) }
+                                span class="gauge-tick-label" { (format!("{:.*}", tick_decimals, val)) }
                             }
                         }
                     }
